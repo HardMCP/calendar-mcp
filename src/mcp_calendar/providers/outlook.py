@@ -15,6 +15,10 @@ _OL_APPOINTMENT_ITEM = 1
 
 # Outlook OlDefaultFolders constants
 _OL_FOLDER_CALENDAR = 9
+_OL_FOLDER_INBOX = 6
+
+# Outlook OlItemType constants
+_OL_MEETING_REQUEST_CLASS = 53
 
 # Outlook OlMeetingResponse constants
 _OL_MEETING_ACCEPTED = 3
@@ -637,12 +641,33 @@ class OutlookCalendarClient(CalendarClient, BaseClient):
         self, calendar_id: str, event_id: str, response_type: int
     ) -> dict:
         def _respond():
-            folder = self._get_calendar_folder(calendar_id)
-            item = self._find_item_by_entry_id(folder, event_id)
-            response = item.Respond(response_type, fNoUI=True)
+            appt = self._find_item_by_entry_id(
+                self._get_calendar_folder(calendar_id), event_id
+            )
+
+            # Try to find the corresponding meeting request in the inbox.
+            # Responding via the inbox item mirrors the Outlook UI behaviour:
+            # the inbox item disappears and the calendar is updated atomically.
+            inbox_item = None
+            try:
+                global_id = appt.GlobalAppointmentID
+                inbox = self._ns.GetDefaultFolder(_OL_FOLDER_INBOX)
+                for i in range(1, inbox.Items.Count + 1):
+                    candidate = inbox.Items.Item(i)
+                    if (
+                        candidate.Class == _OL_MEETING_REQUEST_CLASS
+                        and getattr(candidate, "GlobalAppointmentID", None) == global_id
+                    ):
+                        inbox_item = candidate
+                        break
+            except Exception:
+                pass
+
+            target = inbox_item if inbox_item is not None else appt
+            response = target.Respond(response_type, fNoUI=True)
             if response is not None:
                 response.Send()
-            return _appointment_to_dict(item, calendar_id)
+            return _appointment_to_dict(appt, calendar_id)
 
         return await asyncio.to_thread(_respond)
 
